@@ -8,7 +8,8 @@
     body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    pre { white-space: pre-wrap; margin: .5rem 0; padding: .5rem; border: 1px solid #ccc; font: inherit; }
+    #notice { min-height: 1.5rem; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -18,18 +19,65 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <section id="result" hidden>
+    <p>Тема: <strong id="topic"></strong></p>
+    <p>Черновик ответа:</p>
+    <pre id="draft"></pre>
+  </section>
   <script type="module">
+    const TOPIC_NAMES = { delivery: "Доставка", pricing: "Цена", other: "Другое" };
+    const NOTICES = {
+      loading: "Разбираем заявку…",
+      ready: "Черновик готов. Проверьте его перед отправкой клиенту.",
+      invalid_input: "Введите текст заявки.",
+      manual_review: "Автоматический разбор не удался. Разберите заявку вручную.",
+      unavailable: "Сервис разбора недоступен. Разберите заявку вручную.",
+    };
+
     const form = document.querySelector("form");
+    const button = form.querySelector("button");
+    const message = document.querySelector("#message");
+    const notice = document.querySelector("#notice");
     const result = document.querySelector("#result");
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    const topic = document.querySelector("#topic");
+    const draft = document.querySelector("#draft");
+
+    // Каждый вызов перезаписывает тему и черновик, поэтому в любом состоянии,
+    // кроме ready, прошлый черновик со страницы пропадает.
+    function show(state, data = {}) {
+      notice.textContent = NOTICES[state];
+      topic.textContent = TOPIC_NAMES[data.topic] ?? "";
+      draft.textContent = data.draft ?? "";
+      result.hidden = state !== "ready";
+    }
+
+    async function requestTriage(text) {
       const reply = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
+        body: JSON.stringify({ text }),
+        signal: AbortSignal.timeout(5000),
       });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const body = await reply.json();
+      if (reply.status === 400 && body.status === "invalid_input") return { state: "invalid_input" };
+      if (reply.ok && body.status === "manual_review") return { state: "manual_review" };
+      if (reply.ok && body.status === "ready") return { state: "ready", topic: body.topic, draft: body.draft };
+      return { state: "unavailable" };
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      show("loading");
+      try {
+        const { state, ...data } = await requestTriage(message.value);
+        show(state, data);
+      } catch {
+        show("unavailable");
+      } finally {
+        button.disabled = false;
+      }
     });
   </script>
 </body>
